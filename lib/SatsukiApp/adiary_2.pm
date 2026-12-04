@@ -1000,7 +1000,7 @@ sub set_description {
 	my $text = $h->{text};
 
 	# リンクカードはタイトルだけを残す。相手のサイトの説明が記事の概要やRSSに出ないように
-	$text =~ s{<span class="link-card-(?:desc|site|acct|text|media)">(?:(?!</span>).)*</span>}{}sg;
+	$text =~ s{<span class="link-card-(?:desc|site|acct|cw|text|media)">(?:(?!</span>).)*</span>}{}sg;
 	# 目次の「目次」の見出しは、記事の概要に入れない
 	$text =~ s{<div class="toc-title">[^<]*</div>}{}g;
 

@@ -352,6 +352,7 @@ sub post_card {
 	my $avatar = $p->{avatar} ne '' ? '<img class="link-card-avatar" alt="" src="' . &esc_html($p->{avatar}) . '">' : '';
 	my $name   = &esc_text($p->{name});
 	my $acct   = &esc_text($p->{acct});
+	my $cw     = $p->{cw}   ne '' ? '<span class="link-card-cw">'   . &esc_text($p->{cw})   . '</span>' : '';
 	my $text   = $p->{text} ne '' ? '<span class="link-card-text">' . &esc_text($p->{text}) . '</span>' : '';
 	my $media  = join('', map {
 		'<img alt="' . &esc_text($_->{alt}) . '" src="' . &esc_html($_->{url}) . '">'
@@ -367,7 +368,7 @@ sub post_card {
 
 	return "<a class=\"link-card\" href=\"$eurl\" data-og-type=\"$p->{type}\" data-card=\"$p->{card}\"><span class=\"link-card-body\">"
 	     . "<span class=\"link-card-author\">$avatar<span class=\"link-card-title\">$name</span><span class=\"link-card-acct\">$acct</span></span>"
-	     . "$text$media<span class=\"link-card-site\">$time$host</span>"
+	     . "$cw$text$media<span class=\"link-card-site\">$time$host</span>"
 	     . "</span></a>";
 }
 
@@ -540,9 +541,9 @@ sub post_values {
 	);
 	if ($post{name} eq '') { return; }
 
-	# 注意書き（CW）があれば、本文の代わりに注意書きだけを出す
-	$post{text} = $p->{cw} ne '' ? &clip_text(&html_to_text($p->{cw}))
-	                             : &clip_lines(&html_to_text($p->{html}, 1), $POST_TEXT_LEN);
+	# 注意書き（CW）は本文の前に出し、本文と画像も出す。閲覧注意のフラグでも隠さない（記事のNSFWで隠す）
+	$post{cw}   = &clip_text(&html_to_text($p->{cw}));
+	$post{text} = &clip_lines(&html_to_text($p->{html}, 1), $POST_TEXT_LEN);
 
 	my @media;
 	foreach (@{ $p->{media} }) {
@@ -551,7 +552,7 @@ sub post_values {
 		push(@media, { url => $url, alt => &clip_text($_->{alt}) });
 		if (@media >= $POST_MEDIA_MAX) { last; }
 	}
-	$post{media} = $p->{cw} ne '' ? [] : \@media;
+	$post{media} = \@media;
 
 	# 2026-11-07T12:36:40.311Z、2026-11-07T21:36:40+09:00
 	if ($p->{published} =~ /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|([+\-])(\d\d):?(\d\d))$/i) {
@@ -653,11 +654,9 @@ sub fetch_ap_post {
 	if (&url_host(&ap_id($actor->{id})) ne $host) { return; }
 
 	my $user = &json_str($actor->{preferredUsername});
-	my $sensitive = $note->{sensitive} ? 1 : 0;
 	my @media;
 	foreach (&json_list($note->{attachment})) {
 		if (ref($_) ne 'HASH') { next; }
-		if ($_->{sensitive}) { $sensitive = 1; }
 		my $type = &json_str($_->{mediaType});
 		if ($type ne '' ? $type !~ m!^image/!i : $_->{type} ne 'Image') { next; }
 		push(@media, { url => &ap_url($_->{url}), alt => &json_str($_->{name}) });
@@ -673,7 +672,7 @@ sub fetch_ap_post {
 		html	=> &json_str($note->{content}),
 		cw	=> &json_str($note->{summary}),
 		published => &json_str($note->{published}),
-		media	=> $sensitive ? [] : \@media,
+		media	=> \@media,
 	}, $ap);
 }
 
@@ -727,15 +726,17 @@ sub fetch_mastodon_post {
 		html	=> &json_str($st->{content}),
 		cw	=> &json_str($st->{spoiler_text}),
 		published => &json_str($st->{created_at}),
-		media	=> $st->{sensitive} ? [] : \@media,
+		media	=> \@media,
 	}, "https://$host/");
 }
 
 ################################################################################
 # ■Xのポスト
 ################################################################################
-# docs/仕様/機能一覧.md「リンクカード」。Xの埋め込みが使う非公式のAPI（syndication）から取得する
-my $X_API = 'https://cdn.syndication.twimg.com/tweet-result';
+# docs/仕様/機能一覧.md「リンクカード」。Xの埋め込みが使う非公式のAPI（syndication）から取得し、
+# 取得できなければ（年齢制限のポストなど）FxTwitter APIで取り直す
+my $X_API  = 'https://cdn.syndication.twimg.com/tweet-result';
+my $FX_API = 'https://api.fxtwitter.com/2/status';
 
 # XのポストのURLならポストのIDを返す
 sub x_status_id {
@@ -750,7 +751,9 @@ sub fetch_x_post {
 	my ($ROBJ, $id) = @_;
 	my $token = &x_token($id);
 	my $st = &fetch_json($ROBJ, "$X_API?id=$id&token=$token&lang=ja", 'application/json');
-	if (!$st || &json_str($st->{__typename}) ne 'Tweet' || &json_str($st->{id_str}) ne $id) { return; }
+	if (!$st || &json_str($st->{__typename}) ne 'Tweet' || &json_str($st->{id_str}) ne $id) {
+		return &fetch_fxtwitter_post($ROBJ, $id);
+	}
 	my $user = ref($st->{user}) eq 'HASH' ? $st->{user} : {};
 	my $sname = &json_str($user->{screen_name});
 
@@ -790,7 +793,57 @@ sub fetch_x_post {
 		html	=> $text,
 		cw	=> '',
 		published => &json_str($st->{created_at}),
-		media	=> $st->{possibly_sensitive} ? [] : \@media,
+		media	=> \@media,
+	}, 'https://x.com/');
+}
+
+#-------------------------------------------------------------------------------
+# ●FxTwitter API（syndicationで取得できなかったとき）
+#-------------------------------------------------------------------------------
+# FxEmbedが公開しているAPI。ログインしたアカウントで取得するので、年齢制限のポストも返る
+sub fetch_fxtwitter_post {
+	my ($ROBJ, $id) = @_;
+	my $res = &fetch_json($ROBJ, "$FX_API/$id", 'application/json');
+	if (!$res || &json_str($res->{code}) ne '200' || ref($res->{status}) ne 'HASH') { return; }
+	my $st = $res->{status};
+	if (&json_str($st->{id}) ne $id) { return; }
+	my $user  = ref($st->{author}) eq 'HASH' ? $st->{author} : {};
+	my $sname = &json_str($user->{screen_name});
+
+	# textはt.coを元のURLに直し、実体参照を戻した文字で来る
+	my $text = &json_str($st->{text});
+	$text =~ s/&/&amp;/g;
+	$text =~ s/</&lt;/g;
+	$text =~ s/>/&gt;/g;
+	$text =~ s/\r?\n/<br>/g;
+
+	my @media;
+	my $m = ref($st->{media}) eq 'HASH' ? $st->{media} : {};
+	foreach (&json_list($m->{all})) {
+		if (ref($_) ne 'HASH' || $_->{type} ne 'photo') { next; }
+		my $url = &json_str($_->{url});
+		$url =~ s/\?name=orig$//;	# 原寸の画像は読ませない
+		push(@media, { url => $url, alt => &json_str($_->{altText}) });
+	}
+
+	my $tm = &json_str($st->{created_timestamp});
+	my $published = '';
+	if ($tm =~ /^\d+$/) {
+		my @g = gmtime($tm);
+		$published = sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ', $g[5]+1900, $g[4]+1, @g[3,2,1,0]);
+	}
+
+	return &post_values($ROBJ, {
+		card	=> 'x',
+		type	=> 'note',
+		host	=> 'x.com',
+		name	=> &json_str($user->{name}) ne '' ? &json_str($user->{name}) : $sname,
+		acct	=> $sname ne '' ? "\@$sname" : '',
+		avatar	=> &json_str($user->{avatar_url}),
+		html	=> $text,
+		cw	=> '',
+		published => $published,
+		media	=> \@media,
 	}, 'https://x.com/');
 }
 
