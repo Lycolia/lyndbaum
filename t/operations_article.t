@@ -443,6 +443,41 @@ subtest 'リンクカードは編集のたびに取得しない' => sub {
 	is_deeply([ @{ $got->() }[4..$#{ $got->() }] ], [ $B ], '取得したのは貼り直したURLだけ');
 };
 
+subtest 'Xのポストのカード' => sub {
+	my $log = "$dir/get.log";
+	unlink($log);
+	local $app->{env} = { PERL5OPT => "-I$FindBin::Bin/lib -MHTTPPostStub", STUB_GET_LOG => $log };
+	my $X   = 'https://x.com/alice/status/20';
+	my $got = sub { my $s = -e $log ? read_file($log) : ''; return [ split(/\n/, $s) ]; };
+
+	my $r = $app->post('admin', '', { %ART, title => 'Xのポストの記事', body_txt => "[&$X]\n" });
+	ok(AppTest::is_reload($r), '保存できる');
+	my ($key) = body($app->get('admin', '')) =~ m{/(\d+)"[^>]*>Xのポストの記事<};
+	ok($key, '記事のURL');
+	my $pkey = int($key);
+	my $h = body($app->get('guest', "/$key"));
+	like($h, qr{<a class="link-card" href="https://x\.com/alice/status/20" data-og-type="note" data-card="x">}, 'Xのポストのカードになる');
+	like($h, qr{link-card-title">取得1<.*link-card-acct">\@alice<.*link-card-text">ポストの本文<}s, '表示名、@ID、本文');
+	unlike($h, qr{twitter-tweet|platform\.twitter\.com}, '埋め込みのスクリプトは出さない');
+	is(scalar(@{ $got->() }), 1, 'APIを1回取得する');
+	like($got->()->[0], qr{^https://cdn\.syndication\.twimg\.com/tweet-result\?id=20&token=\w+&lang=ja$}, 'XのAPIを取得する');
+
+	$r = $app->post('admin', '', { %ART, edit_pkey_int => $pkey, title => 'Xのポストの記事', body_txt => "直した\n\n[&$X]\n" });
+	ok(AppTest::is_reload($r), '直して保存できる');
+	like(body($app->get('guest', "/$key")), qr{link-card-title">取得1<}, '直して保存しても前回のカードを使う');
+	is(scalar(@{ $got->() }), 1, '直して保存しても取得しない');
+
+	$r = $app->post('admin', '', { action => 'mainte/blog_rebuild' });
+	ok(AppTest::is_reload($r), '再構築できる');
+	like(body($app->get('guest', "/$key")), qr{link-card-title">取得1<}, '再構築では今のカードを使う');
+
+	$r = $app->post('admin', '', { action => 'mainte/blog_rebuild', refetch_link_cards => 1 });
+	ok(AppTest::is_reload($r), '取得し直す再構築ができる');
+	$h = body($app->get('guest', "/$key"));
+	like($h, qr{data-card="x".*link-card-title">取得\d+<}s, '取得し直してもXのポストのカード');
+	unlike($h, qr{link-card-title">取得1<}, '取得し直した値を使う');
+};
+
 #-------------------------------------------------------------------------------
 # ダッシュボード
 #-------------------------------------------------------------------------------

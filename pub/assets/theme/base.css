@@ -1189,7 +1189,7 @@ a.link-card img.link-card-image {
 	opacity:		0.7;
 	overflow-wrap:		anywhere;
 }
-/* Fediverseの投稿のカード */
+/* 投稿のカード（Fediverse、X） */
 .link-card-author {
 	display:		flex;
 	align-items:		center;

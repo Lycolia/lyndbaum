@@ -13,6 +13,7 @@ use strict;
 #
 # getは、<title>に「取得N」（Nはそれまでに取得した回数）を入れたHTMLを返す。
 # 取得し直したかどうかを、ページに出た題名で見分けられる。
+# XのAPI（cdn.syndication.twimg.com）には、表示名を「取得N」にしたポストのJSONを返す。
 #
 # 外のネットワークには出ない。
 #
@@ -56,6 +57,11 @@ require Satsuki::Base::HTTP;
 		close($fh);
 		my $n = scalar(@lines);
 		$self->{url} = $url;
+		if ($url =~ m!^https://cdn\.syndication\.twimg\.com/tweet-result\?id=(\d+)&!) {
+			my $json = qq|{"__typename":"Tweet","id_str":"$1","text":"ポストの本文","created_at":"2026-11-07T12:36:40.000Z",|
+			         . qq|"user":{"name":"取得$n","screen_name":"alice","profile_image_url_https":"https://pbs.twimg.com/a.jpg"}}|;
+			return wantarray ? (200, [ 'HTTP/1.1 200', 'Content-Type: application/json;charset=utf-8' ], [ $json ]) : [ $json ];
+		}
 		my $body = "<html><head><title>取得$n</title></head><body></body></html>";
 		return wantarray ? (200, [ 'HTTP/1.1 200', 'Content-Type: text/html; charset=UTF-8' ], [ $body ]) : [ $body ];
 	};

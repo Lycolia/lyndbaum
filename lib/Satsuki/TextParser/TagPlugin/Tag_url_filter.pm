@@ -104,10 +104,10 @@ sub _filter {
 	}
 
 	#-------------------------------------------------------------
-	# twitter
+	# X（Twitter）。保存のときにポストを取得し、投稿のカードにする
 	#-------------------------------------------------------------
-	if ($url =~ m!^https://(?:twitter|x)\.com/(\w+)/status/(\d+)$!) {
-		return "<module name=\"tweet\" uid=\"$1\" status-id=\"$2\">";
+	if (&x_status_id($urlf) ne '') {
+		return &link_card($pobj, $urlf);
 	}
 
 	#-------------------------------------------------------------
@@ -319,10 +319,16 @@ sub make_link_card {
 
 	my $ROBJ  = $pobj->{ROBJ};
 	my $start = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC());
-	my $ogp   = &fetch_ogp($ROBJ, $url);
-	my $post  = &fetch_fedi_post($ROBJ, $url, $ogp);
+	my $x_id  = &x_status_id($url);
+	my ($ogp, $post);
+	if ($x_id ne '') {
+		$post = &fetch_x_post($ROBJ, $x_id);	# 取得できなければ、OGPのカードにせず普通のリンクにする
+	} else {
+		$ogp  = &fetch_ogp($ROBJ, $url);
+		$post = &fetch_fedi_post($ROBJ, $url, $ogp);
+	}
 	$pobj->{link_card_spent} += Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) - $start;
-	if ($post) { return &fedi_card($ROBJ, $eurl, $post); }
+	if ($post) { return &post_card($ROBJ, $eurl, $post); }
 	if (!$ogp) { return $link; }
 
 	my $type  = $ogp->{type}  ne '' ? " data-og-type=\"$ogp->{type}\"" : '';
@@ -338,9 +344,9 @@ sub make_link_card {
 }
 
 #-------------------------------------------------------------------------------
-# ●Fediverseの投稿のカード
+# ●投稿のカード。どのSNSの投稿も同じHTMLにし、data-cardに取得元を入れる
 #-------------------------------------------------------------------------------
-sub fedi_card {
+sub post_card {
 	my ($ROBJ, $eurl, $p) = @_;
 
 	my $avatar = $p->{avatar} ne '' ? '<img class="link-card-avatar" alt="" src="' . &esc_html($p->{avatar}) . '">' : '';
@@ -359,7 +365,7 @@ sub fedi_card {
 	}
 	my $host = &esc_html($p->{host});
 
-	return "<a class=\"link-card\" href=\"$eurl\" data-og-type=\"$p->{type}\" data-card=\"fediverse\"><span class=\"link-card-body\">"
+	return "<a class=\"link-card\" href=\"$eurl\" data-og-type=\"$p->{type}\" data-card=\"$p->{card}\"><span class=\"link-card-body\">"
 	     . "<span class=\"link-card-author\">$avatar<span class=\"link-card-title\">$name</span><span class=\"link-card-acct\">$acct</span></span>"
 	     . "$text$media<span class=\"link-card-site\">$time$host</span>"
 	     . "</span></a>";
@@ -478,27 +484,11 @@ sub parse_ogp {
 }
 
 ################################################################################
-# ■Fediverseの投稿
+# ■投稿のカード
 ################################################################################
 # docs/仕様/機能一覧.md「リンクカード」
-my $FEDI_TEXT_LEN  = 500;		# 本文の文字数の上限
-my $FEDI_MEDIA_MAX = 4;			# 添付画像の枚数の上限
-my $AP_ACCEPT = 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"';
-
-#-------------------------------------------------------------------------------
-# ●投稿を取得する。投稿でなければundef
-#-------------------------------------------------------------------------------
-# ActivityPubのNoteを取得し、拒否されたらMastodon APIを試す
-sub fetch_fedi_post {
-	my ($ROBJ, $url, $ogp) = @_;
-	if (!$ogp || $ogp->{ap} eq '') { return; }
-	my ($post, $denied) = &fetch_ap_post($ROBJ, $ogp->{ap});
-	if ($post || !$denied) { return $post; }
-	if ($url =~ m!^https://([^/:?#]+)/\@[\w\.\-]+(?:\@[\w\.\-]+)?/(\d+)/?(?:[?#].*)?$!) {
-		return &fetch_mastodon_post($ROBJ, $1, $2);
-	}
-	return;
-}
+my $POST_TEXT_LEN  = 500;		# 本文の文字数の上限
+my $POST_MEDIA_MAX = 4;			# 添付画像の枚数の上限
 
 # JSONを取得する。2つ目の戻り値は、拒否された（401/403）かどうか
 sub fetch_json {
@@ -516,116 +506,21 @@ sub fetch_json {
 	return ref($json) eq 'HASH' ? $json : undef;
 }
 
-#-------------------------------------------------------------------------------
-# ●ActivityPub
-#-------------------------------------------------------------------------------
-sub fetch_ap_post {
-	my ($ROBJ, $ap) = @_;
-	my $host = &url_host($ap);
-
-	my ($note, $denied) = &fetch_json($ROBJ, $ap, $AP_ACCEPT);
-	if (!$note) { return (undef, $denied); }
-	if ($note->{type} ne 'Note' && $note->{type} ne 'Question') { return; }
-	if (&url_host(&ap_id($note->{id})) ne $host) { return; }	# 他のサーバーの投稿を名乗るものは使わない
-
-	# 投稿者
-	my $actor_id = &ap_actor($note->{attributedTo});
-	if (&url_host($actor_id) ne $host) { return; }
-	my ($actor, $denied2) = &fetch_json($ROBJ, $actor_id, $AP_ACCEPT);
-	if (!$actor) { return (undef, $denied2); }
-	if (&url_host(&ap_id($actor->{id})) ne $host) { return; }
-
-	my $user = &ap_str($actor->{preferredUsername});
-	my $sensitive = $note->{sensitive} ? 1 : 0;
-	my @media;
-	foreach (&ap_list($note->{attachment})) {
-		if (ref($_) ne 'HASH') { next; }
-		if ($_->{sensitive}) { $sensitive = 1; }
-		my $type = &ap_str($_->{mediaType});
-		if ($type ne '' ? $type !~ m!^image/!i : $_->{type} ne 'Image') { next; }
-		push(@media, { url => &ap_url($_->{url}), alt => &ap_str($_->{name}) });
-	}
-
-	return &fedi_post($ROBJ, {
-		type	=> lc($note->{type}),
-		host	=> $host,
-		name	=> &ap_str($actor->{name}) ne '' ? &ap_str($actor->{name}) : $user,
-		acct	=> $user ne '' ? "\@$user\@$host" : '',
-		avatar	=> &ap_url(ref($actor->{icon}) eq 'ARRAY' ? $actor->{icon}->[0] : $actor->{icon}),
-		html	=> &ap_str($note->{content}),
-		cw	=> &ap_str($note->{summary}),
-		published => &ap_str($note->{published}),
-		media	=> $sensitive ? [] : \@media,
-	}, $ap);
-}
-
 # 値の取り出し。文字列でなければ空にする
-sub ap_str {
+sub json_str {
 	my $v = shift;
 	return ref($v) ? '' : $v;
 }
-sub ap_list {
+sub json_list {
 	my $v = shift;
 	return ref($v) eq 'ARRAY' ? @$v : defined $v ? ($v) : ();
-}
-sub ap_id {
-	my $v = shift;
-	return ref($v) eq 'HASH' ? &ap_str($v->{id}) : &ap_str($v);
-}
-# 投稿者。配列ならPersonなどのactorを選ぶ
-sub ap_actor {
-	my @list = &ap_list(shift);
-	foreach (@list) {
-		if (!ref($_) || $_->{type} =~ /^(?:Person|Service|Application|Group|Organization)$/) { return &ap_id($_); }
-	}
-	return '';
-}
-# url（文字列、Link、Image、その配列）
-sub ap_url {
-	my $v = shift;
-	if (ref($v) eq 'ARRAY') { $v = $v->[0]; }
-	if (ref($v) eq 'HASH')  { $v = exists $v->{href} ? $v->{href} : $v->{url}; }
-	if (ref($v) eq 'ARRAY') { $v = $v->[0]; }
-	if (ref($v) eq 'HASH')  { $v = $v->{href}; }
-	return &ap_str($v);
-}
-
-#-------------------------------------------------------------------------------
-# ●Mastodon API（ActivityPubを拒否されたとき）
-#-------------------------------------------------------------------------------
-sub fetch_mastodon_post {
-	my ($ROBJ, $host, $id) = @_;
-	my $st = &fetch_json($ROBJ, "https://$host/api/v1/statuses/$id", 'application/json');
-	if (!$st || ref($st->{account}) ne 'HASH' || &ap_str($st->{id}) ne $id) { return; }
-	my $ac = $st->{account};
-
-	my $acct = &ap_str($ac->{acct});
-	if ($acct ne '' && $acct !~ /\@/) { $acct .= "\@$host"; }
-	my @media;
-	foreach (&ap_list($st->{media_attachments})) {
-		if (ref($_) ne 'HASH' || $_->{type} ne 'image') { next; }
-		my $u = &ap_str($_->{preview_url}) ne '' ? $_->{preview_url} : $_->{url};
-		push(@media, { url => &ap_str($u), alt => &ap_str($_->{description}) });
-	}
-
-	return &fedi_post($ROBJ, {
-		type	=> 'note',
-		host	=> $host,
-		name	=> &ap_str($ac->{display_name}) ne '' ? &ap_str($ac->{display_name}) : &ap_str($ac->{username}),
-		acct	=> $acct ne '' ? "\@$acct" : '',
-		avatar	=> &ap_str($ac->{avatar}),
-		html	=> &ap_str($st->{content}),
-		cw	=> &ap_str($st->{spoiler_text}),
-		published => &ap_str($st->{created_at}),
-		media	=> $st->{sensitive} ? [] : \@media,
-	}, "https://$host/");
 }
 
 #-------------------------------------------------------------------------------
 # ●取り出した値をカードの値にする
 #-------------------------------------------------------------------------------
 # JSONの文字列は文字なので、このファイルにそろえてUTF-8のバイト列にする
-sub fedi_post {
+sub post_values {
 	my ($ROBJ, $p, $base) = @_;
 	foreach (qw(name acct avatar html cw published)) {
 		utf8::encode($p->{$_}) if utf8::is_utf8($p->{$_});
@@ -636,6 +531,7 @@ sub fedi_post {
 	}
 
 	my %post = (
+		card	=> $p->{card},		# 取得元（fediverse、x）。data-cardに入れる
 		type	=> $p->{type} =~ /^\w+$/ ? $p->{type} : 'note',
 		host	=> $p->{host},
 		name	=> &clip_text($p->{name}),
@@ -646,14 +542,14 @@ sub fedi_post {
 
 	# 注意書き（CW）があれば、本文の代わりに注意書きだけを出す
 	$post{text} = $p->{cw} ne '' ? &clip_text(&html_to_text($p->{cw}))
-	                             : &clip_lines(&html_to_text($p->{html}, 1), $FEDI_TEXT_LEN);
+	                             : &clip_lines(&html_to_text($p->{html}, 1), $POST_TEXT_LEN);
 
 	my @media;
 	foreach (@{ $p->{media} }) {
 		my $url = &absolute_https_url($_->{url}, $base);
 		if ($url eq '') { next; }
 		push(@media, { url => $url, alt => &clip_text($_->{alt}) });
-		if (@media >= $FEDI_MEDIA_MAX) { last; }
+		if (@media >= $POST_MEDIA_MAX) { last; }
 	}
 	$post{media} = $p->{cw} ne '' ? [] : \@media;
 
@@ -713,6 +609,229 @@ sub clip_lines {
 		utf8::encode($s);
 		if ($over) { $s .= '…'; }
 	}
+	return $s;
+}
+
+################################################################################
+# ■Fediverseの投稿
+################################################################################
+# docs/仕様/機能一覧.md「リンクカード」
+my $AP_ACCEPT = 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"';
+
+#-------------------------------------------------------------------------------
+# ●投稿を取得する。投稿でなければundef
+#-------------------------------------------------------------------------------
+# ActivityPubのNoteを取得し、拒否されたらMastodon APIを試す
+sub fetch_fedi_post {
+	my ($ROBJ, $url, $ogp) = @_;
+	if (!$ogp || $ogp->{ap} eq '') { return; }
+	my ($post, $denied) = &fetch_ap_post($ROBJ, $ogp->{ap});
+	if ($post || !$denied) { return $post; }
+	if ($url =~ m!^https://([^/:?#]+)/\@[\w\.\-]+(?:\@[\w\.\-]+)?/(\d+)/?(?:[?#].*)?$!) {
+		return &fetch_mastodon_post($ROBJ, $1, $2);
+	}
+	return;
+}
+
+#-------------------------------------------------------------------------------
+# ●ActivityPub
+#-------------------------------------------------------------------------------
+sub fetch_ap_post {
+	my ($ROBJ, $ap) = @_;
+	my $host = &url_host($ap);
+
+	my ($note, $denied) = &fetch_json($ROBJ, $ap, $AP_ACCEPT);
+	if (!$note) { return (undef, $denied); }
+	if ($note->{type} ne 'Note' && $note->{type} ne 'Question') { return; }
+	if (&url_host(&ap_id($note->{id})) ne $host) { return; }	# 他のサーバーの投稿を名乗るものは使わない
+
+	# 投稿者
+	my $actor_id = &ap_actor($note->{attributedTo});
+	if (&url_host($actor_id) ne $host) { return; }
+	my ($actor, $denied2) = &fetch_json($ROBJ, $actor_id, $AP_ACCEPT);
+	if (!$actor) { return (undef, $denied2); }
+	if (&url_host(&ap_id($actor->{id})) ne $host) { return; }
+
+	my $user = &json_str($actor->{preferredUsername});
+	my $sensitive = $note->{sensitive} ? 1 : 0;
+	my @media;
+	foreach (&json_list($note->{attachment})) {
+		if (ref($_) ne 'HASH') { next; }
+		if ($_->{sensitive}) { $sensitive = 1; }
+		my $type = &json_str($_->{mediaType});
+		if ($type ne '' ? $type !~ m!^image/!i : $_->{type} ne 'Image') { next; }
+		push(@media, { url => &ap_url($_->{url}), alt => &json_str($_->{name}) });
+	}
+
+	return &post_values($ROBJ, {
+		card	=> 'fediverse',
+		type	=> lc($note->{type}),
+		host	=> $host,
+		name	=> &json_str($actor->{name}) ne '' ? &json_str($actor->{name}) : $user,
+		acct	=> $user ne '' ? "\@$user\@$host" : '',
+		avatar	=> &ap_url(ref($actor->{icon}) eq 'ARRAY' ? $actor->{icon}->[0] : $actor->{icon}),
+		html	=> &json_str($note->{content}),
+		cw	=> &json_str($note->{summary}),
+		published => &json_str($note->{published}),
+		media	=> $sensitive ? [] : \@media,
+	}, $ap);
+}
+
+sub ap_id {
+	my $v = shift;
+	return ref($v) eq 'HASH' ? &json_str($v->{id}) : &json_str($v);
+}
+# 投稿者。配列ならPersonなどのactorを選ぶ
+sub ap_actor {
+	my @list = &json_list(shift);
+	foreach (@list) {
+		if (!ref($_) || $_->{type} =~ /^(?:Person|Service|Application|Group|Organization)$/) { return &ap_id($_); }
+	}
+	return '';
+}
+# url（文字列、Link、Image、その配列）
+sub ap_url {
+	my $v = shift;
+	if (ref($v) eq 'ARRAY') { $v = $v->[0]; }
+	if (ref($v) eq 'HASH')  { $v = exists $v->{href} ? $v->{href} : $v->{url}; }
+	if (ref($v) eq 'ARRAY') { $v = $v->[0]; }
+	if (ref($v) eq 'HASH')  { $v = $v->{href}; }
+	return &json_str($v);
+}
+
+#-------------------------------------------------------------------------------
+# ●Mastodon API（ActivityPubを拒否されたとき）
+#-------------------------------------------------------------------------------
+sub fetch_mastodon_post {
+	my ($ROBJ, $host, $id) = @_;
+	my $st = &fetch_json($ROBJ, "https://$host/api/v1/statuses/$id", 'application/json');
+	if (!$st || ref($st->{account}) ne 'HASH' || &json_str($st->{id}) ne $id) { return; }
+	my $ac = $st->{account};
+
+	my $acct = &json_str($ac->{acct});
+	if ($acct ne '' && $acct !~ /\@/) { $acct .= "\@$host"; }
+	my @media;
+	foreach (&json_list($st->{media_attachments})) {
+		if (ref($_) ne 'HASH' || $_->{type} ne 'image') { next; }
+		my $u = &json_str($_->{preview_url}) ne '' ? $_->{preview_url} : $_->{url};
+		push(@media, { url => &json_str($u), alt => &json_str($_->{description}) });
+	}
+
+	return &post_values($ROBJ, {
+		card	=> 'fediverse',
+		type	=> 'note',
+		host	=> $host,
+		name	=> &json_str($ac->{display_name}) ne '' ? &json_str($ac->{display_name}) : &json_str($ac->{username}),
+		acct	=> $acct ne '' ? "\@$acct" : '',
+		avatar	=> &json_str($ac->{avatar}),
+		html	=> &json_str($st->{content}),
+		cw	=> &json_str($st->{spoiler_text}),
+		published => &json_str($st->{created_at}),
+		media	=> $st->{sensitive} ? [] : \@media,
+	}, "https://$host/");
+}
+
+################################################################################
+# ■Xのポスト
+################################################################################
+# docs/仕様/機能一覧.md「リンクカード」。Xの埋め込みが使う非公式のAPI（syndication）から取得する
+my $X_API = 'https://cdn.syndication.twimg.com/tweet-result';
+
+# XのポストのURLならポストのIDを返す
+sub x_status_id {
+	my $url = shift;
+	return $url =~ m!^https://(?:twitter|x)\.com/\w+/status/(\d+)(?:\?[^\s<>"'#]*)?$! ? $1 : '';
+}
+
+#-------------------------------------------------------------------------------
+# ●ポストを取得する。取得できなければundef
+#-------------------------------------------------------------------------------
+sub fetch_x_post {
+	my ($ROBJ, $id) = @_;
+	my $token = &x_token($id);
+	my $st = &fetch_json($ROBJ, "$X_API?id=$id&token=$token&lang=ja", 'application/json');
+	if (!$st || &json_str($st->{__typename}) ne 'Tweet' || &json_str($st->{id_str}) ne $id) { return; }
+	my $user = ref($st->{user}) eq 'HASH' ? $st->{user} : {};
+	my $sname = &json_str($user->{screen_name});
+
+	# 本文。画像のt.coを消し、ほかのt.coは表示用のURLにする。textは実体参照入りの文字
+	my $text = &json_str($st->{text});
+	my $ent  = ref($st->{entities}) eq 'HASH' ? $st->{entities} : {};
+	foreach (&json_list($ent->{media})) {
+		if (ref($_) ne 'HASH' || &json_str($_->{url}) eq '') { next; }
+		my $u = quotemeta(&json_str($_->{url}));
+		$text =~ s/\s*$u//g;
+	}
+	foreach (&json_list($ent->{urls})) {
+		if (ref($_) ne 'HASH' || &json_str($_->{url}) eq '') { next; }
+		my $u = quotemeta(&json_str($_->{url}));
+		my $d = &json_str($_->{display_url}) ne '' ? &json_str($_->{display_url}) : &json_str($_->{expanded_url});
+		$d =~ s/&/&amp;/g;
+		$d =~ s/</&lt;/g;
+		$d =~ s/>/&gt;/g;
+		$text =~ s/$u/$d/g;
+	}
+	$text =~ s/</&lt;/g;	# タグとして読まれないようにする
+	$text =~ s/\r?\n/<br>/g;
+
+	my @media;
+	foreach (&json_list($st->{mediaDetails})) {
+		if (ref($_) ne 'HASH' || $_->{type} ne 'photo') { next; }
+		push(@media, { url => &json_str($_->{media_url_https}), alt => &json_str($_->{ext_alt_text}) });
+	}
+
+	return &post_values($ROBJ, {
+		card	=> 'x',
+		type	=> 'note',
+		host	=> 'x.com',
+		name	=> &json_str($user->{name}) ne '' ? &json_str($user->{name}) : $sname,
+		acct	=> $sname ne '' ? "\@$sname" : '',
+		avatar	=> &json_str($user->{profile_image_url_https}),
+		html	=> $text,
+		cw	=> '',
+		published => &json_str($st->{created_at}),
+		media	=> $st->{possibly_sensitive} ? [] : \@media,
+	}, 'https://x.com/');
+}
+
+# APIに付けるtoken。Xの埋め込み（react-tweetなど）と同じく、(ID/1e15*π)をJavaScriptの
+# toString(36)と同じ手順で36進数にし、0と.を除く
+sub x_token {
+	my $n = shift() / 1e15 * 3.141592653589793;
+	my @d = ('0'..'9', 'a'..'z');
+	my $int  = int($n);
+	my $frac = $n - $int;
+
+	# V8のDoubleToRadixCString。数を区別できる桁数で止める
+	require POSIX;
+	my $delta = 0.5 * (POSIX::nextafter($n, 9**9**9) - $n);
+	if ($delta <= 0) { $delta = POSIX::nextafter(0, 1); }
+	my @f;
+	if ($frac >= $delta) {
+		while (1) {
+			$frac  *= 36;
+			$delta *= 36;
+			my $digit = int($frac);
+			push(@f, $digit);
+			$frac -= $digit;
+			if ($frac > 0.5 || ($frac == 0.5 && ($digit & 1))) {
+				if ($frac + $delta > 1) {
+					# 切り上げる
+					while (1) {
+						if (!@f) { $int++; last; }
+						my $c = pop(@f) + 1;
+						if ($c < 36) { push(@f, $c); last; }
+					}
+					last;
+				}
+			}
+			if ($frac < $delta) { last; }
+		}
+	}
+	my $s = '';
+	do { $s = $d[$int % 36] . $s; $int = int($int / 36); } while ($int > 0);
+	$s .= '.' . join('', map { $d[$_] } @f) if (@f);
+	$s =~ s/(?:0+|\.)//g;
 	return $s;
 }
 
