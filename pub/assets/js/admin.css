@@ -444,7 +444,7 @@ table.list-table.list-card tr {
 table.blog-setting th {
 	white-space:		nowrap;
 }
-/* 狭い画面では、項目名と値を横に並べると収まらない（ファイルの入力欄は縮まない）ので、項目名の下に値を置く（基本設定） */
+/* 狭い画面では、項目名と値を横に並べると収まらない（ファイルの入力欄は縮まない）ので、項目名の下に値を置く（基本設定、システム設定） */
 @media (max-width: 40rem) {
 	table.blog-setting-stack,
 	table.blog-setting-stack tbody,
