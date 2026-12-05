@@ -697,6 +697,7 @@ $$.form_dialog = function(h) {
 			if (x.name !== undefined) t.setAttribute('name', x.name);
 			t.className = 'w100p';
 			if (x.val !== undefined && x.val != '') t.textContent = x.val === null ? '' : x.val;
+			if (x.placeholder) t.setAttribute('placeholder', x.placeholder);
 			form.appendChild( t );
 			continue;
 		}
@@ -709,6 +710,7 @@ $$.form_dialog = function(h) {
 		inp.setAttribute('type', x.type || 'text');
 		if (x.name !== undefined && x.name !== null) inp.setAttribute('name',  x.name);
 		if (x.val  !== undefined && x.val  !== null) inp.setAttribute('value', x.val );
+		if (x.placeholder) inp.setAttribute('placeholder', x.placeholder);
 		add_class(inp, x.class || 'w80p');
 		form.appendChild( inp );
 	}

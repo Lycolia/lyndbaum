@@ -28,6 +28,7 @@ sub new {
 	$self->{disallow_num_pass}=1;
 	$self->{pass_min} = 8;
 	$self->{expires}  = 14*86400;	# 14days
+	$self->{renew_sec}= 3600;	# アクセスがあったとき、期限を延ばす間隔。0なら延ばさない
 
 	$self->{sessions}    = 1;
 	$self->{all_logout}  = 0;

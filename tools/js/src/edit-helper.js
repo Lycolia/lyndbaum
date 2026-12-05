@@ -259,7 +259,7 @@ helper.prototype.ex_inline = function(help, obj) {
 			sel='';
 		}
 		elements.push( obj.dataset['msg' + i] );
-		elements.push( {type:'text', name:'str' + i, val:val } );
+		elements.push( {type:'text', name:'str' + i, val:val, placeholder: obj.dataset['ph' + i] } );
 
 		info.push({
 			name: 'str' + i,

@@ -17,15 +17,32 @@ sub {
 	my $ary = $DB->select("art", $h);
 
 	my %yyyymm;
+	my %ymd;
 	foreach(@$ary) {
 		$yyyymm{ substr($_->{yyyymmdd},0,6) }++;
+		$ymd{ $_->{yyyymmdd} }++;
 	}
+
+	# 日ごとの件数（設定show_dayのときだけ）。月ごとに、新しい順に並べる
+	my %days;
+	if ($self->load_plgset($name, 'show_day')) {
+		foreach(sort {$b <=> $a} keys(%ymd)) {
+			push(@{ $days{ substr($_,0,6) } ||= [] }, {
+				yyyymmdd => $_,
+				mon   => substr($_,4,2),
+				day   => substr($_,6,2),
+				count => $ymd{$_}
+			});
+		}
+	}
+
 	my @yyyymm = sort {$b <=> $a} keys(%yyyymm);
 	@yyyymm = map {
 		{yyyymm => $_,
 		 year => substr($_,0,4),
 		 mon  => substr($_,4,2),
-		 count => $yyyymm{$_} }
+		 count => $yyyymm{$_},
+		 days  => $days{$_} }
 	} @yyyymm;
 
 	# スケルトンの実行

@@ -9,5 +9,12 @@
 			<label><input type="checkbox" name="select_box" value="1"<@if(ps.select_box,' checked')>>ドロップボックス（&lt;select&gt;）で表示する</label>
 		</td>
 	</tr>
+	<tr>
+		<th>日ごとの件数</th>
+		<td>
+			<label><input type="checkbox" name="show_day" value="1"<@if(ps.show_day,' checked')>>月の中に、日ごとの件数も表示する</label>
+			<span class="help-text">ドロップボックスで表示するときは、年月までです。</span>
+		</td>
+	</tr>
 	</tbody>
 	</table>

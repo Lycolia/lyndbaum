@@ -29,10 +29,6 @@
 		<$t=logs#0>
 		<$redirect( v.myself2 . t.elink_key )>
 	<$end>
-	<@> 日付指定の時
-	<$ifexec(ret.mode eq 'day' && ret.day, begin)>
-		<$message("<@ret.year>年<@ret.mon>月<@ret.day>日の記事")>
-	<$end>
 <$end>
 
 
@@ -53,7 +49,7 @@
 <$q=''>
 <$q .= if(ret.q, '&amp;q=' . ret.q, '')>
 <$q .= if(Query.all, '&amp;all=1')>
-<$q .= if(ret.yyyymm, '&amp;d=' . ret.yyyymm, '')>
+<$q .= if(ret.d, '&amp;d=' . ret.d, '')>
 <h1>検索条件</h1>
 <div class="body">
 	<form method="GET" action="<@v.myself>" id="top-search-form">
@@ -89,12 +85,12 @@
 	</div>
 	<$end>
 
-	<@>### 年・年月指定 ###
-	<@ifexec(ret.yyyymm || ret.day, begin)>
+	<@>### 年・年月・年月日指定 ###
+	<@ifexec(ret.d, begin)>
 	<div class="yyyymm cond">
 	<span class="search-caption">指定期間</span> <span class="yyyymm"> <@\>
 		<@ret.year>年<@if(ret.mon, "<@ret.mon>月")><@if(ret.day, "<@ret.day>日")>の記事 <@\>
-		<input type="hidden" name="d" value="<@ret.yyyymm>"> <@\>
+		<input type="hidden" name="d" value="<@ret.d>"> <@\>
 	</span></div>
 	<$end>
 	</form>
@@ -151,7 +147,7 @@
 	<$qx = q><$replace_dest(qx, '&amp;d=\d+', '')>
 	<@foreach_hash(t,ret.narrow_ymd,begin)>
 		<@ifexec(t.key == 0, begin)><a href="<@url>&amp;w=1">固定ページ(<@t.val>)</a><$next()><$end>
-		<a href="<@v.myself>?<@qx>&amp;d=<@t.key>"><@if(t.key < 10000, "<@t.key>年", int(substr(t.key,4,2)) . '月')>(<@t.val>)</a>
+		<a href="<@v.myself>?<@qx>&amp;d=<@t.key>"><@if(t.key < 10000, "<@t.key>年", if(t.key < 1000000, int(substr(t.key,4,2)) . '月', int(substr(t.key,6,2)) . '日'))>(<@t.val>)</a>
 	<$end>
 	</div>
 	<$end>

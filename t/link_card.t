@@ -288,13 +288,14 @@ subtest 'Fediverseの投稿をカードにする' => sub {
 subtest '注意書きと閲覧注意' => sub {
 	fedi_set(note => json(note(summary => 'ネタバレ')));
 	my $h = render("[&$F]");
-	like($h, qr{<span class="link-card-text">ネタバレ</span>}, '注意書きを出す');
-	unlike($h, qr{一行目|link-card-media}, '本文と画像は出さない');
+	like($h, qr{<span class="link-card-cw">ネタバレ</span><span class="link-card-text">一行目.*?</span><span class="link-card-media"><img}s, '注意書き、本文、画像の順に出す');
 
-	fedi_set(note => json(note(sensitive => JSON::PP::true())));
+	fedi_set(note => json(note(sensitive => JSON::PP::true(),
+		attachment => [ { type => 'Document', mediaType => 'image/png', url => 'https://fedi.test/m/1.png', sensitive => JSON::PP::true() } ])));
 	$h = render("[&$F]");
-	like($h, qr{一行目}, '閲覧注意でも本文は出す');
-	unlike($h, qr{link-card-media}, '閲覧注意の画像は出さない');
+	like($h, qr{一行目}, '閲覧注意でも本文を出す');
+	like($h, qr{<span class="link-card-media"><img alt="" src="https://fedi\.test/m/1\.png"></span>}, '閲覧注意でも画像を出す（記事のNSFWで隠す）');
+	unlike($h, qr{link-card-cw}, '注意書きが無ければ出さない');
 };
 
 subtest '本文の長さと画像の枚数' => sub {
@@ -338,7 +339,7 @@ subtest 'ActivityPubを拒否されたらMastodon API' => sub {
 	my $api = 'https://fedi.test/api/v1/statuses/1234';
 	fedi_set(note => { status => 401 });
 	$RES{$api} = { status => 200, ctype => 'application/json; charset=utf-8', body => JSON::PP->new->utf8->encode({
-		id => '1234', created_at => '2026-11-07T12:36:40.311Z', sensitive => JSON::PP::false(), spoiler_text => '',
+		id => '1234', created_at => '2026-11-07T12:36:40.311Z', sensitive => JSON::PP::true(), spoiler_text => '注意',
 		content => '<p>APIの本文</p>',
 		account => { username => 'alice', acct => 'alice', display_name => 'アリス', avatar => 'https://fedi.test/a.png' },
 		media_attachments => [ { type => 'image', url => 'https://fedi.test/m/1.png', preview_url => 'https://fedi.test/m/1s.png', description => '説明' } ],
@@ -348,7 +349,8 @@ subtest 'ActivityPubを拒否されたらMastodon API' => sub {
 	like($h, qr{data-card="fediverse"}, '投稿のカード');
 	like($h, qr{link-card-acct">\@alice\@fedi\.test<}, 'acctにホストを足す');
 	like($h, qr{link-card-text">APIの本文<}, '本文');
-	like($h, qr{<img alt="説明" src="https://fedi\.test/m/1s\.png">}, 'プレビューの画像');
+	like($h, qr{<img alt="説明" src="https://fedi\.test/m/1s\.png">}, 'プレビューの画像。閲覧注意でも出す');
+	like($h, qr{link-card-cw">注意<}, '注意書き');
 	like($h, qr{2026/11/07 21:36}, '日時');
 	is($GOT[-1]->{url}, $api, 'APIを取得する');
 
@@ -370,6 +372,185 @@ subtest 'Fediverseの投稿の概要とRSS' => sub {
 	my $text = Encode::decode('UTF-8', $app->link_card_to_text($html));
 	like($text, qr{<a href="https://fedi\.test/\@alice/1234">アリス&lt;b&gt;</a>}, 'RSSは表示名のリンク');
 	unlike($text, qr{一行目|<img|<time|link-card}, 'カードの中身は残らない');
+};
+
+subtest '記事の概要に注意書きを入れない' => sub {
+	require SatsukiApp::adiary;
+	my $app = bless({ ROBJ => $ROBJ, blog => { desc_len => 64 } }, 'SatsukiApp::adiary');
+	fedi_set(note => json(note(summary => 'ネタバレ')));
+	my %h = (text => bytes(render("前の文\n\n[&$F]\n\n後の文\n")));
+	$app->set_description(\%h, '');
+	my $d = Encode::decode('UTF-8', $h{description});
+	like($d, qr{前の文 アリス&lt;b&gt; 後の文}, '概要には表示名だけ');
+	unlike($d, qr{ネタバレ}, '注意書きは入らない');
+};
+
+#-------------------------------------------------------------------------------
+# Xのポスト
+#-------------------------------------------------------------------------------
+my $X     = 'https://x.com/alice/status/1585841080431321088';
+my $X_API = 'https://cdn.syndication.twimg.com/tweet-result?id=1585841080431321088&token=3ue2efeb2g&lang=ja';
+sub tweet {
+	return { __typename => 'Tweet', id_str => '1585841080431321088', created_at => '2026-11-07T12:36:40.000Z',
+		text => "一行目 https://t.co/aaaaaaaaaa\n二行目 &amp; &lt;b&gt; https://t.co/mmmmmmmmmm",
+		entities => {
+			urls  => [ { url => 'https://t.co/aaaaaaaaaa', display_url => 'example.test/p…', expanded_url => 'https://example.test/path' } ],
+			media => [ { url => 'https://t.co/mmmmmmmmmm', display_url => 'pic.x.com/mmmmmmmmmm' } ],
+		},
+		user => { name => 'アリス<b>', screen_name => 'alice', profile_image_url_https => 'https://pbs.twimg.com/a_normal.jpg' },
+		mediaDetails => [
+			{ type => 'photo', media_url_https => 'https://pbs.twimg.com/media/1.jpg', ext_alt_text => '代替"テキスト' },
+			{ type => 'video', media_url_https => 'https://pbs.twimg.com/media/2.jpg' },
+			{ type => 'animated_gif', media_url_https => 'https://pbs.twimg.com/media/3.jpg' },
+		], @_ };
+}
+sub x_set { $RES{$X_API} = { status => 200, ctype => 'application/json;charset=utf-8', body => JSON::PP->new->utf8->encode(shift || tweet()) }; }
+my $FX_API = 'https://api.fxtwitter.com/2/status/1585841080431321088';
+sub fx_status {
+	return { id => '1585841080431321088', created_timestamp => 1794055000, text => "一行目 https://example.test/path\n二行目 & <b>",
+		author => { name => 'アリス<b>', screen_name => 'alice', avatar_url => 'https://pbs.twimg.com/a_200x200.jpg' },
+		media => { all => [
+			{ type => 'photo', url => 'https://pbs.twimg.com/media/1.jpg?name=orig', altText => '代替"テキスト' },
+			{ type => 'video', url => 'https://video.twimg.com/v.mp4', thumbnail_url => 'https://pbs.twimg.com/t.jpg' },
+		] }, @_ };
+}
+sub fx_set { $RES{$FX_API} = { status => 200, ctype => 'application/json', body => JSON::PP->new->utf8->encode(shift || { code => 200, status => fx_status() }) }; }
+
+subtest 'Xのポストをカードにする' => sub {
+	local $ENV{TZ} = 'Asia/Tokyo';
+	x_set();
+	@GOT = ();
+	my $h = render("[&$X]");
+	like($h, qr{<a class="link-card" href="https://x\.com/alice/status/1585841080431321088" data-og-type="note" data-card="x">}, 'カードのリンク');
+	like($h, qr{<img class="link-card-avatar" alt="" src="https://pbs\.twimg\.com/a_normal\.jpg">}, 'アイコン');
+	like($h, qr{<span class="link-card-title">アリス&lt;b&gt;</span>}, '表示名は文字として出す');
+	like($h, qr{<span class="link-card-acct">\@alice</span>}, '@ID');
+	like($h, qr{<span class="link-card-text">一行目 example\.test/p…\n二行目 &amp; &lt;b&gt;</span>}, '本文：t.coを表示用のURLにし、画像のt.coを消し、改行を残す');
+	like($h, qr{<span class="link-card-media"><img alt="代替&quot;テキスト" src="https://pbs\.twimg\.com/media/1\.jpg"></span>}, '画像だけ。動画とGIFは出さない');
+	like($h, qr{<time datetime="2026-11-07T21:36:40\+09:00">2026/11/07 21:36</time> ・ x\.com</span>}, '日時とホスト');
+	unlike($h, qr{twitter-tweet|widgets\.js|<script}, '埋め込みのスクリプトは出さない');
+	is_deeply([ map { $_->{url} } @GOT ], [ $X_API ], 'APIだけを取得する（ページは取得しない）');
+};
+
+subtest 'XのURLの形' => sub {
+	x_set();
+	foreach my $u ('https://twitter.com/alice/status/1585841080431321088', "$X?s=20&t=abc", "$X/") {
+		@GOT = ();
+		my $h = render("[&$u]");
+		if ($u =~ m|/$|) {
+			unlike($h, qr{data-card="x"}, "$u はポストとして扱わない");
+			next;
+		}
+		like($h, qr{data-card="x"}, "$u はカードになる");
+		is_deeply([ map { $_->{url} } @GOT ], [ $X_API ], "$u はAPIを取得する");
+	}
+};
+
+subtest 'Xの本文と画像' => sub {
+	x_set(tweet(possibly_sensitive => JSON::PP::true()));
+	my $h = render("[&$X]");
+	like($h, qr{一行目}, '閲覧注意でも本文を出す');
+	like($h, qr{link-card-media}, '閲覧注意でも画像を出す');
+
+	x_set(tweet(text => 'あ' x 600, entities => {},
+		mediaDetails => [ map { { type => 'photo', media_url_https => "https://pbs.twimg.com/media/$_.jpg" } } 1..6 ]));
+	$h = render("[&$X]");
+	my ($t) = $h =~ /link-card-text">([^<]*)</;
+	is($t, ('あ' x 500) . '…', '本文は500文字で切る');
+	my @img = $h =~ m{(src="https://pbs\.twimg\.com/media/)}g;
+	is(scalar(@img), 4, '画像は4枚まで');
+
+	x_set(tweet(text => '<script>alert(1)</script>', entities => {}));
+	$h = render("[&$X]");
+	like($h, qr{link-card-text">&lt;script&gt;alert\(1\)&lt;/script&gt;<}, '本文の<は文字として出す');
+};
+
+subtest 'syndicationで取得できなければFxTwitter APIで取り直す' => sub {
+	local $ENV{TZ} = 'Asia/Tokyo';
+	fx_set();
+	foreach my $bad ('{"__typename":"TweetTombstone","tombstone":{}}', '{broken', '') {
+		$RES{$X_API} = $bad eq '' ? { status => 404 } : { status => 200, ctype => 'application/json', body => $bad };
+		@GOT = ();
+		my $h = render("[&$X]");
+		is_deeply([ map { $_->{url} } @GOT ], [ $X_API, $FX_API ], "syndicationの次にFxTwitterを取得する（" . ($bad || '404') . "）");
+		like($h, qr{<a class="link-card" href="https://x\.com/alice/status/1585841080431321088" data-og-type="note" data-card="x">}, 'Xのポストのカード');
+	}
+	my $h = render("[&$X]");
+	like($h, qr{<img class="link-card-avatar" alt="" src="https://pbs\.twimg\.com/a_200x200\.jpg">}, 'アイコン');
+	like($h, qr{<span class="link-card-title">アリス&lt;b&gt;</span><span class="link-card-acct">\@alice</span>}, '表示名と@ID');
+	like($h, qr{<span class="link-card-text">一行目 https://example\.test/path\n二行目 &amp; &lt;b&gt;</span>}, '本文はエスケープし、改行を残す');
+	like($h, qr{<span class="link-card-media"><img alt="代替&quot;テキスト" src="https://pbs\.twimg\.com/media/1\.jpg"></span>}, '写真だけ。原寸の指定は外す');
+	like($h, qr{<time datetime="2026-11-07T21:36:40\+09:00">2026/11/07 21:36</time> ・ x\.com</span>}, '日時');
+
+	x_set();
+	@GOT = ();
+	render("[&$X]");
+	is_deeply([ map { $_->{url} } @GOT ], [ $X_API ], 'syndicationで取得できればFxTwitterは取得しない');
+};
+
+subtest 'FxTwitter APIでも取得できなければ普通のリンク' => sub {
+	$RES{$X_API} = { status => 404 };
+	my $plain = qr{<a href="https://x\.com/alice/status/1585841080431321088">https://x\.com/alice/status/1585841080431321088</a>};
+	my %bad = (
+		'400'       => { status => 400, ctype => 'application/json', body => '{"code":400,"message":"bad"}' },
+		'codeが404' => { status => 200, ctype => 'application/json', body => '{"code":404,"message":"NOT_FOUND"}' },
+		'HTML'      => { status => 200, ctype => 'text/html', body => '<html></html>' },
+		'違うID'    => { status => 200, ctype => 'application/json', body => JSON::PP->new->utf8->encode({ code => 200, status => fx_status(id => '1') }) },
+	);
+	foreach my $k (sort keys %bad) {
+		$RES{$FX_API} = $bad{$k};
+		my $h = render("[&$X]");
+		like($h, $plain, "$k：普通のリンク");
+		unlike($h, qr{link-card}, "$k：カードにしない");
+	}
+	delete $RES{$FX_API};
+};
+
+subtest 'Xのポストを取得できなければ普通のリンク' => sub {
+	my $plain = qr{<a href="https://x\.com/alice/status/1585841080431321088">https://x\.com/alice/status/1585841080431321088</a>};
+	my %bad = (
+		'404'           => { status => 404 },
+		'空のJSON'      => { status => 200, ctype => 'application/json', body => '{}' },
+		'削除されたポスト' => { status => 200, ctype => 'application/json', body => '{"__typename":"TweetTombstone"}' },
+		'違うID'        => { status => 200, ctype => 'application/json', body => JSON::PP->new->utf8->encode(tweet(id_str => '1')) },
+		'JSONでない'    => { status => 200, ctype => 'text/html', body => '<html></html>' },
+		'壊れたJSON'    => { status => 200, ctype => 'application/json', body => '{broken' },
+	);
+	foreach my $k (sort keys %bad) {
+		$RES{$X_API} = $bad{$k};
+		@GOT = ();
+		my $h = render("[&$X]");
+		like($h, $plain, "$k：普通のリンク");
+		unlike($h, qr{link-card|twitter-tweet|<script}, "$k：カードも埋め込みも出さない");
+		is_deeply([ map { $_->{url} } @GOT ], [ $X_API, $FX_API ], "$k：FxTwitterで取り直し、ページのOGPは取得しない");
+	}
+};
+
+subtest 'Xのポストの概要とRSS、前回のカード' => sub {
+	require SatsukiApp::adiary;
+	my $app = bless({ ROBJ => $ROBJ, blog => { desc_len => 64 } }, 'SatsukiApp::adiary');
+	x_set();
+	my $src  = "前の文\n\n[&$X]\n\n後の文\n";
+	my $html = render($src);
+	my %h = (text => bytes($html));
+	$app->set_description(\%h, '');
+	like(Encode::decode('UTF-8', $h{description}), qr{前の文 アリス&lt;b&gt; 後の文}, '概要には表示名だけ');
+	like(Encode::decode('UTF-8', $app->link_card_to_text(bytes($html))), qr{<a href="https://x\.com/alice/status/1585841080431321088">アリス&lt;b&gt;</a>}, 'RSSは表示名のリンク');
+
+	@GOT = ();
+	is(render($src, undef, saved_cards($html)), $html, '前回のカードを使う');
+	is(scalar(@GOT), 0, '前回のカードがあれば取得しない');
+
+	# 再構築：カードの無いポスト（今までの埋め込みの記事）は取得せず、普通のリンクにする
+	my $md = new_parser();
+	$md->{satsuki_obj}->{ROBJ}->{CodeLib} = 'Jcode';
+	$md->{link_cards} = {};
+	$md->{link_cards_offline} = 1;
+	@GOT = ();
+	my $r = Encode::decode('UTF-8', $escape->escape(scalar $md->parse(bytes("[&$X]\n"))));
+	is(scalar(@GOT), 0, '再構築では取得しない');
+	like($r, qr{<a href="https://x\.com/alice/status/1585841080431321088">https://x\.com/alice/status/1585841080431321088</a>}, '再構築でカードが無ければ普通のリンク');
+	unlike($r, qr{twitter-tweet}, '再構築で埋め込みに戻らない');
 };
 
 #-------------------------------------------------------------------------------

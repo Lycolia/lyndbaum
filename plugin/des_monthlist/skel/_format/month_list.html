@@ -1,5 +1,5 @@
 <@7>
-<@local(ps,y,yc,yyyymm,name)>
+<@local(ps,y,m,d,yc,yyyymm,name)>
 <$name = argv#0>
 <$ps = v.load_plgset(name)>
 <@>
@@ -32,7 +32,18 @@
 	<li><details<@if(!y, ' open')>><summary class="month-list-year"><a href="<@v.myself>?d=<@t.year>"><@t.year>年</a> <span class="qt">(<span><@yc.(t.year)></span>)</span></summary>
 	<ul id="month-list-<@t.year>">
 	<$end>
+	<@ifexec(ps.show_day, begin, begin)>
+		<@> 日ごとの件数も出す。月も折りたたみにし、開いておくのは一番新しい月だけ
+		<li><details<@if(!m, ' open')>><summary class="month-list-month"><a href="<@v.myself>?d=<@t.yyyymm>"><@t.year>年<@t.mon>月</a> <span class="count">(<span><@t.count></span>)</span></summary>
+		<ul id="month-list-<@t.yyyymm>">
+		<@forexec(d, t.days, begin)>
+			<li><a href="<@v.myself>?d=<@d.yyyymmdd>"><@d.mon>月<@d.day>日</a> <span class="count">(<span><@d.count></span>)</span></li>
+		<$end>
+		</ul></details></li>
+		<$m=1>
+	<$else>
 		<li><a href="<@v.myself>?d=<@t.yyyymm>"><@t.year>年<@t.mon>月</a> <span class="count">(<span><@t.count></span>)</span></li>
+	<$end>
 	<$y=t.year>
 <$end>
 <@if(y, "\t</ul></details></li>\n")>

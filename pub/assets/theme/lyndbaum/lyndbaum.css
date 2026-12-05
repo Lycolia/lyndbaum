@@ -346,7 +346,7 @@ div.comment-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25re
 div.ip-host-agent { display: none; color: var(--muted); font-size: .85rem; }
 #com-form-separator { border: 0; border-top: 1px solid var(--border); margin: 1rem 0; }
 #comment-form { margin-top: 1rem; }
-#comment-form textarea { width: 100%; font: inherit; }
+#comment-form textarea { width: 100%; font: inherit; min-height: 5rem; }
 #comment-form input[type="text"], #comment-form input[type="email"], #comment-form input[type="url"] { max-width: 100%; font: inherit; }
 #popup-com { background: var(--bg); border: 1px solid var(--border); padding: .5rem 1rem; box-shadow: 0 2px 8px rgb(0 0 0 / .2); }
 
