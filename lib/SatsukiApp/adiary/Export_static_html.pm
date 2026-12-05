@@ -261,10 +261,13 @@ sub export {
 		#---------------------------------------------------------------
 		$_->{file} = $file;
 		unshift(@files, $_);
+		# 年、年月、年月日ごとの一覧（?d=の値がファイル名になる）
 		my $yy = $_->{year};
 		my $ym = $_->{year} . $_->{mon};
+		my $yd = $_->{year} . $_->{mon} . $_->{day};
 		unshift(@{$ymd{$yy} ||= []}, $_);
 		unshift(@{$ymd{$ym} ||= []}, $_);
+		unshift(@{$ymd{$yd} ||= []}, $_);
 
 		if ($file eq 'index.html') { $index=1; }
 	}
@@ -289,7 +292,8 @@ sub export {
 		foreach(sort keys(%ymd)) {
 			my $h = {
 				year => substr($_, 0, 4),
-				mon  => substr($_, 4, 2)
+				mon  => substr($_, 4, 2),
+				day  => substr($_, 6, 2)
 			};
 
 			# html生成

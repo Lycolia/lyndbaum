@@ -11,11 +11,11 @@ our $SYSTEM_NAME = 'Lyndbaum';
 our $REPOSITORY_URL = 'https://github.com/Lycolia/lyndbaum';
 our $SYSTEM_DESCRIPTION = 'The ultimate lightweight self-hosted Knowledge Base Management System for Japanese';
 # データ管理上数値しか解釈できないので文字列にしてはならない
-our $VERSION    = 4.45;
+our $VERSION    = 4.46;
 # -fix2, dev3, -nightlyみたいなのを入れる想定
 our $BRANCH_VERSION = '';
 our $OUTVERSION = sprintf('%.2f', $VERSION) . $BRANCH_VERSION;	# 数値のままだと4.30が4.3になる
-our $DATA_VERSION = 4.45;
+our $DATA_VERSION = 4.46;
 ################################################################################
 # ■システム内部イベント
 ################################################################################
@@ -707,7 +707,8 @@ sub load_article {
 #	ret.mode	判別したモード
 #	ret.pagemode	ページモードかどうか。
 #	ret.page	現在のページ数
-#	ret.title_tag	検索がタイトルかタグ検索のみ（mode が 'search'のときのみ）
+#	ret.title_tag	検索がタイトルかタグ検索のみ（modeが'search'のときのみ）
+#	ret.d		日付の条件（?d=の値。年4桁、年月6桁、年月日8桁。modeが'search'のときのみ）
 #
 sub load_articles {
 	my ($self, $mode, $query, $opt) = @_;
@@ -734,29 +735,6 @@ sub load_articles {
 		$q{limit} = 1;
 
 	#-------------------------------------------------------------
-	# 年月日指定 / YYYYMMDD
-	#-------------------------------------------------------------
-	} elsif ($query->{d} =~ /^(\d\d\d\d)(\d\d)(\d\d)$/) {
-		$ret{mode} = 'day';
-
-		my $err = $self->check_date($1, $2, $3);
-		if ($err ne '') {
-			$ROBJ->message($err);
-			return [];
-		}
-		$ret{year} = $1;
-		$ret{mon}  = $2;
-		$ret{day}  = $3;
-
-		$q{match}    = {yyyymmdd => $query->{d}};
-		$q{sort}     = 'tm';
-		$q{sort_rev} = 0;
-
-		if ($opt->{blog_only}) {
-			$q{match}->{priority} = 0;
-		}
-
-	#-------------------------------------------------------------
 	# tm指定
 	#-------------------------------------------------------------
 	} elsif ($query->{tm} =~ /^(\d{9,})$/) {
@@ -774,22 +752,30 @@ sub load_articles {
 		my $title_tag;
 
 		#-------------------------------------------
-		# 年月指定 / YYYYMM
+		# 年・年月・年月日指定 / YYYY, YYYYMM, YYYYMMDD
 		#-------------------------------------------
-		if ($query->{d} =~ /^(\d\d\d\d)(\d\d)?$/) {
+		# ret.dは指定された値（4・6・8桁）。ret.yyyymmは年と年月のときだけ入れる
+		if ($query->{d} =~ /^(\d\d\d\d)(?:(\d\d)(\d\d)?)?$/) {
 			$title_tag = 0;
 			if ($2) {
-				my $err = $self->check_date($1, $2);
+				my $err = $self->check_date($1, $2, $3);
 				if ($err ne '') {
 					$ROBJ->message($err);
 					return [];
 				}
 			}
-			$ret{yyyymm} = $query->{d};
+			$ret{d}    = $query->{d};
 			$ret{year} = $1;
 			$ret{mon}  = $2;
+			if ($3) {
+				$ret{day} = $3;
+			} else {
+				$ret{yyyymm} = $query->{d};
+			}
 
-			if ($2) {
+			if ($3) {
+				$q{match}->{yyyymmdd} = $query->{d};
+			} elsif ($2) {
 				$q{min} = {yyyymmdd => "$1${2}01"};
 				$q{max} = {yyyymmdd => "$1${2}31"};
 			} else {
@@ -972,12 +958,14 @@ sub load_articles {
 			my %tags;
 			my %year;
 			my %mon;
+			my %day;
 			my %ctype;
 			foreach(@$all) {
 				my $ymd = $_->{yyyymmdd};
 				if (!$blog_only || !$_->{priority}) {
 					$year{ substr($ymd,0,4) }++;
 					$mon { substr($ymd,0,6) }++;
+					$day { $ymd }++;
 				}
 				my @tags = split(',', $_->{tags});
 				my %c;	# aa::b, aa::c 時、aaの重複カウント防止
@@ -1007,7 +995,11 @@ sub load_articles {
 			foreach(keys(%mon)) {
 				if ($mon{$_} == $hits) { delete $mon{$_}; }
 			}
-			my %ymd = %year ? %year : %mon;
+			foreach(keys(%day)) {
+				if ($day{$_} == $hits) { delete $day{$_}; }
+			}
+			# 年が分かれていれば年、同じ年なら月、同じ月なら日を出す
+			my %ymd = %year ? %year : %mon ? %mon : %day;
 			if (%tags)  {
 				$ret{narrow_tags}     = \%tags;
 				($ret{narrow_tag_tree}, $tags{_order}) = $self->make_narrow_tag_tree(\%tags, $taglist);

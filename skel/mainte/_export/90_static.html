@@ -217,7 +217,7 @@ RewriteEngine off
 <@local(t, logs, h)>
 <$logs = argv#0>
 <$h    = argv#1>
-<$v.subtitle = if(!h.year, 'すべて', if(h.mon, "<@opt.year>年<@h.mon>月", "<@h.year>年")) . "の記事">
+<$v.subtitle = if(!h.year, 'すべて', "<@h.year>年" . if(h.mon, "<@h.mon>月") . if(h.day, "<@h.day>日")) . "の記事">
 <article class="system setting">
 <h1><@v.subtitle></h1>
 <div class="body">
