@@ -191,6 +191,15 @@ sub do_session_auth {
 		return;
 	}
 
+	# 期限を延ばす。期限はlogin_tmから数えるので、今の時刻に書き換える。
+	# アクセスのたびにDBへ書かないよう、前に書いてからrenew_sec秒たったときだけ。
+	# Cookieの期限は呼び出し側が延ばす（_renewedを見て出し直す）
+	my $renew = $self->{renew_sec};
+	if (0<$expires && 0<$renew && $session->{login_tm} + $renew <= $ROBJ->{TM}) {
+		$DB->update_match($self->{table}.'_sid', { login_tm => $ROBJ->{TM} }, 'pkey', $session->{pkey});
+		$self->{_renewed} = 1;
+	}
+
 	# user data load
 	my $auth = $DB->select_match_limit1($self->{table}, 'id', $id);
 

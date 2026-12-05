@@ -153,23 +153,25 @@ subtest 'ページキャッシュの設定は画面に出ない' => sub {
 	unlike(body($app->get('admin', 'system/setting')), qr{html_cache|search_cache}, 'キャッシュの欄が無い');
 };
 
+# システム設定の画面のフォームの値に、変えたい値を重ねて保存する
+my $save_setting = sub {
+	my %set = @_;
+	my $b = body($app->get('admin', 'system/setting'));
+	my %form;
+	while ($b =~ m{<input\b([^>]*)>}g) {
+		my $a = $1;
+		my ($name) = $a =~ /\bname="([^"]*)"/ or next;
+		my ($type) = $a =~ /\btype="([^"]*)"/;
+		my ($val)  = $a =~ /\bvalue="([^"]*)"/;
+		next if (($type // '') eq 'checkbox' && $a !~ /\bchecked\b/);
+		$form{$name} = $val // '';
+	}
+	while ($b =~ m{<textarea\b[^>]*\bname="([^"]*)"[^>]*>(.*?)</textarea>}sg) { $form{$1} = $2; }
+	return $app->post('admin', 'system/setting', { %form, %set, action => 'system/setting' });
+};
+
 subtest '同時ログイン数' => sub {
-	# システム設定の画面のフォームの値に、変えたい値を重ねて保存する
-	my $save = sub {
-		my %set = @_;
-		my $b = body($app->get('admin', 'system/setting'));
-		my %form;
-		while ($b =~ m{<input\b([^>]*)>}g) {
-			my $a = $1;
-			my ($name) = $a =~ /\bname="([^"]*)"/ or next;
-			my ($type) = $a =~ /\btype="([^"]*)"/;
-			my ($val)  = $a =~ /\bvalue="([^"]*)"/;
-			next if (($type // '') eq 'checkbox' && $a !~ /\bchecked\b/);
-			$form{$name} = $val // '';
-		}
-		while ($b =~ m{<textarea\b[^>]*\bname="([^"]*)"[^>]*>(.*?)</textarea>}sg) { $form{$1} = $2; }
-		return $app->post('admin', 'system/setting', { %form, %set, action => 'system/setting' });
-	};
+	my $save = $save_setting;
 	# 同じユーザーで、別の端末（Cookie）からログインする
 	$app->insert_user('multi');
 	# ログインの時刻（login_tm）は秒単位なので、どれが古いか分かるよう1秒あける
@@ -198,6 +200,141 @@ subtest '同時ログイン数' => sub {
 	}
 	like(body($app->get('admin', 'system/setting')), qr{name="max_sessions"[^>]*value="1"}, '保存できなかったときは前の値のまま');
 	unlike(body($app->get('guest', '')), qr{メンテナンス}, 'ほかの設定は変わらない');
+};
+
+#-------------------------------------------------------------------------------
+# ログインの期限
+#-------------------------------------------------------------------------------
+# 期限は_users_sidのlogin_tmから数える。アクセスがあると、1時間に1回までlogin_tmを今の時刻に書き換え、Cookieも出し直す。
+# 時間がたったことにするには、login_tmを直接書き換える
+subtest 'ログインの期限をアクセスで延ばす' => sub {
+	# DBはROBJを弱い参照で持つので、ROBJも持っておく
+	require Satsuki::Base;
+	my $ROBJ = Satsuki::Base->new();
+	my $db = sub { $ROBJ->loadpm('DB_text', "$dir/data/db/") };
+	# ログインした順（pkeyの順）
+	my $rows = sub {
+		my $id = shift;
+		return sort { $a->{pkey} <=> $b->{pkey} } @{ $db->()->select_match('_users_sid', 'id', $id) };
+	};
+	my $set_tm = sub {
+		my ($pkey, $tm) = @_;
+		my $DB = $db->();
+		$DB->begin();
+		$DB->update_match('_users_sid', { login_tm => $tm }, 'pkey', $pkey);
+		if ($DB->commit()) { die "update login_tm failed"; }
+	};
+	# Cookieの中身（idとsid）。ハッシュを並べた値なので、順番は決まっていない
+	my $cookie = sub {
+		my $v = shift;
+		$v =~ s/%([0-9a-fA-F]{2})/chr(hex($1))/eg;
+		my (undef, undef, %h) = split(/\0/, $v);
+		return \%h;
+	};
+	# レスポンスのSet-Cookieのうち、sessionのもの
+	my $set_cookies = sub { grep { /^session=/ } @{ $_[0]->{cookies} } };
+	# Set-Cookieの値と期限を除いた残り（path、HttpOnly、SameSiteなど）
+	my $attrs = sub {
+		my (undef, @a) = split(/;\s*/, shift);
+		return join('; ', grep { !/^expires=/i } @a);
+	};
+	my $expires = sub {
+		my ($d, $mon, $y, $h, $m, $s) = $_[0] =~ /expires=\w+, (\d+) (\w+) (\d+) (\d+):(\d+):(\d+) GMT/ or return;
+		require Time::Local;
+		return Time::Local::timegm($s, $m, $h, $d, index('JanFebMarAprMayJunJulAugSepOctNovDec', $mon) / 3, $y);
+	};
+	my $login = sub {
+		my $who = shift;
+		return $app->post($who, '', { action => '_ajax_login', adiary_id => 'renew', pass => $AppTest::PASS });
+	};
+	my $alive = sub { $app->get(shift, 'menu')->{status} == 200 };
+	my $DAYS = 14 * 86400;	# 保持日数の既定値
+
+	$app->insert_user('renew');
+	my $r = $login->('renew');
+	ok(json_ok($r), 'ログインする');
+	my ($login_cookie) = $set_cookies->($r);
+	my ($row) = $rows->('renew');
+	my $sid = $row->{sid};
+	is($cookie->($app->{cookie}->{renew}->{session})->{sid}, $sid, 'Cookieのsidは、セッションの行のもの');
+
+	# ログインしてすぐ
+	$r = $app->get('renew', 'menu');
+	is($r->{status}, 200, 'ログインしてすぐのアクセス');
+	is(scalar($set_cookies->($r)), 0, 'ログインしてすぐは、Cookieを出し直さない');
+	is(($rows->('renew'))[0]->{login_tm}, $row->{login_tm}, 'ログインしてすぐは、login_tmを書き換えない');
+
+	# 1時間たつ前
+	$set_tm->($row->{pkey}, time - 3000);
+	$r = $app->get('renew', 'menu');
+	is(scalar($set_cookies->($r)), 0, '1時間たつ前は、Cookieを出し直さない');
+	cmp_ok(($rows->('renew'))[0]->{login_tm}, '<', time - 2900, '1時間たつ前は、login_tmを書き換えない');
+
+	# 1時間たった後
+	$set_tm->($row->{pkey}, time - 7200);
+	my $t0 = time;
+	$r = $app->get('renew', 'menu');
+	my $t1 = time;
+	is($r->{status}, 200, '1時間たった後のアクセスでも、ログインしたまま');
+	my @sc = $set_cookies->($r);
+	is(scalar(@sc), 1, '1時間たった後は、Cookieを1つ出し直す');
+	is_deeply($cookie->((split(/[=;]/, $sc[0]))[1]), { id => 'renew', sid => $sid }, '出し直したCookieは、同じidとsid');
+	is($attrs->($sc[0]), $attrs->($login_cookie), '出し直したCookieの属性は、ログインのときと同じ');
+	my $exp = $expires->($sc[0]);
+	ok(defined $exp && $t0 + $DAYS <= $exp && $exp <= $t1 + $DAYS, '出し直したCookieの期限は、今から保持日数の後');
+	my @now = $rows->('renew');
+	is(scalar(@now), 1, 'セッションの行は増えない');
+	is($now[0]->{sid}, $sid, 'sidは変わらない');
+	ok($t0 <= $now[0]->{login_tm} && $now[0]->{login_tm} <= $t1, 'login_tmが今の時刻になる');
+
+	$r = $app->get('renew', 'menu');
+	is($r->{status}, 200, '延ばした後のアクセス');
+	is(scalar($set_cookies->($r)), 0, '延ばした後すぐは、Cookieを出し直さない');
+
+	# 期限の少し前にアクセスすれば、そこからまた保持日数だけ続く
+	$set_tm->($row->{pkey}, time - $DAYS + 60);
+	ok($alive->('renew'), '期限の少し前のアクセスは、ログインしたまま');
+	cmp_ok(($rows->('renew'))[0]->{login_tm}, '>=', $t0, '期限の少し前のアクセスで、期限が延びる');
+
+	# 期限を過ぎた後
+	$set_tm->($row->{pkey}, time - $DAYS - 60);
+	$r = $app->get('renew', 'menu');
+	isnt($r->{status}, 200, '期限を過ぎた後のアクセスは、ログインしていない扱い');
+	is(scalar($set_cookies->($r)), 0, '期限を過ぎた後は、Cookieを出し直さない');
+	is(scalar(my @gone = $rows->('renew')), 0, '期限を過ぎたセッションの行は消える');
+
+	# 2つのログインのうち、アクセスした方だけを延ばす
+	ok(AppTest::is_reload($save_setting->(max_sessions => 2)), '同時ログイン数を2にする');
+	ok(json_ok($login->("renew-$_")), "${_}のログイン") foreach (qw(a b));
+	my ($ra, $rb) = $rows->('renew');
+	my $ta = time - 7200;
+	$set_tm->($ra->{pkey}, $ta);
+	$set_tm->($rb->{pkey}, $ta - 100);
+	$t0 = time;
+	ok($alive->('renew-b'), 'bでアクセスする');
+	my ($ra2, $rb2) = $rows->('renew');
+	cmp_ok($rb2->{login_tm}, '>=', $t0, 'アクセスしたログインのlogin_tmが今の時刻になる');
+	is($ra2->{login_tm}, $ta, 'アクセスしていないログインのlogin_tmは変わらない');
+
+	# 延ばすアクセスがログアウトのとき。Cookieを出し直した後に消すので、消す方が後に出る
+	$r = $app->get('renew-a', 'logout');
+	@sc = $set_cookies->($r);
+	like($sc[-1], qr/^session=;/, '延ばすアクセスがログアウトなら、最後に出るCookieは消すもの');
+	ok(!$app->{cookie}->{'renew-a'}->{session}, 'ログアウトでCookieが消える');
+	is_deeply([ map { $_->{sid} } $rows->('renew') ], [ $rb->{sid} ], 'ログアウトした方の行だけが消える');
+	ok($alive->('renew-b'), 'もう一方はログインしたまま');
+
+	# 延ばすアクセスがログインし直しのとき。前のsidで出し直した後に、新しいsidのCookieを出す
+	$set_tm->($rb->{pkey}, time - 7200);
+	$r = $login->('renew-b');
+	ok(json_ok($r), '延ばすアクセスでログインし直す');
+	my ($rc, @rest) = $rows->('renew');
+	is(scalar(@rest), 0, '前のログインの行は消え、新しい行が1つ');
+	isnt($rc->{sid}, $rb->{sid}, 'sidが新しくなる');
+	is($cookie->($app->{cookie}->{'renew-b'}->{session})->{sid}, $rc->{sid}, '残るCookieは新しいsidのもの');
+	ok($alive->('renew-b'), '新しいログインでアクセスできる');
+
+	ok(AppTest::is_reload($save_setting->(max_sessions => 1)), '同時ログイン数を1に戻す');
 };
 
 subtest 'アップデートが必要なときの知らせ' => sub {

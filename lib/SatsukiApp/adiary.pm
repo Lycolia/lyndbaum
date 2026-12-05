@@ -251,6 +251,13 @@ sub authorization {
 	my $session = $cookie->{session};
 	if (ref $session eq 'HASH') {	# ログインセッション処理
 		$auth->session_auth($session->{id}, $session->{sid});
+		# DBの期限を延ばしたら、Cookieの期限も延ばす（_ajax_login と同じ）
+		if ($auth->{ok} && $auth->{_renewed}) {
+			$ROBJ->set_cookie('session', {
+				id  => $session->{id},
+				sid => $session->{sid}
+			}, $auth->{expires});
+		}
 	}
 	# 管理者 trust mode 設定
 	if ($self->{admin_trust_mode} && $auth->{isadmin}) {
