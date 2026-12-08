@@ -5,7 +5,7 @@ Lyndbaumは、個人のブログやWikiを作るためのCMS。Perlで書かれ�
 - テスト：`prove -lr -j"$(nproc)" t`。1つのファイルだけなら`prove -l t/operations_user.t`のようにする
 - 開発環境、pushの前のチェック：`docs/開発環境の作り方.md`
 - 機能の仕様：`docs/仕様/`
-- 性能を比べるとき：`docs/性能の測り方.md`
+- 応答劣化がないか検証するとき：`docs/ベンチマーク方法.md`
 
 # 進め方
 
